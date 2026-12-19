@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::Path};
+use std::{borrow::Cow, collections::HashSet, path::Path};
 
 use ratatui::{
     Frame,
@@ -12,7 +12,7 @@ use gitwatch_rust::model::{ChangeStatus, DiffRow, FileChange, FileKind, Reposito
 
 use crate::{
     app::{AppState, DiffPresentation, Focus, ViewMode},
-    highlight::SyntaxHighlighter,
+    highlight::{SyntaxHighlighter, terminal_safe},
 };
 
 pub(crate) fn render(frame: &mut Frame<'_>, state: &mut AppState, highlighter: &SyntaxHighlighter) {
@@ -253,6 +253,7 @@ fn render_diff(
             ),
         }
     };
+    make_terminal_safe(&mut lines);
     state.update_search_content(lines.iter().map(line_text).collect());
     highlight_search(&mut lines, state.search_query());
     let visible_height = area.height.saturating_sub(2) as usize;
@@ -329,6 +330,7 @@ fn render_document_content(
         .markdown_cache
         .lines(&document, highlighter)
         .layout(content_width);
+    make_terminal_safe(&mut lines);
     state.update_search_content(lines.iter().map(line_text).collect());
     highlight_search(&mut lines, state.search_query());
     let rendered_height = lines.len();
@@ -394,6 +396,16 @@ fn line_text(line: &Line<'_>) -> String {
         .iter()
         .map(|span| span.content.as_ref())
         .collect()
+}
+
+/// Backstop for content that did not pass through the syntax highlighter:
+/// no control character may reach a terminal cell (see `terminal_safe`).
+fn make_terminal_safe(lines: &mut [Line<'static>]) {
+    for span in lines.iter_mut().flat_map(|line| line.spans.iter_mut()) {
+        if let Cow::Owned(safe) = terminal_safe(&span.content) {
+            span.content = Cow::Owned(safe);
+        }
+    }
 }
 
 fn highlight_search(lines: &mut [Line<'static>], query: &str) {

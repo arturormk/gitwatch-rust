@@ -216,6 +216,11 @@ immediately through the complete before and after versions.
 
 The right pane should maximize the available width for long source lines.
 
+File content never sends control characters to the terminal: tabs expand to
+spaces at four-column tab stops counted from the start of the source text, and
+any other control character is shown as its one-column Unicode control picture
+(for example `␍` or `␛`).
+
 ### Header
 
 Display:

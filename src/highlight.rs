@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 use ratatui::{
     style::{Color, Style},
@@ -13,10 +13,53 @@ impl SyntaxHighlighter {
     }
 
     pub(crate) fn line(&self, path: &Path, content: &str) -> Vec<Span<'static>> {
+        let content = terminal_safe(content);
         let Some(language) = language_for_path(path) else {
-            return vec![Span::raw(content.to_owned())];
+            return vec![Span::raw(content.into_owned())];
         };
-        colorize(content, language)
+        colorize(&content, language)
+    }
+}
+
+/// Columns between tab stops when expanding tabs in displayed content.
+pub(crate) const TAB_WIDTH: usize = 4;
+
+/// Makes text safe to place in terminal cells.
+///
+/// ratatui copies control characters into cells verbatim, but the terminal
+/// acts on them (a tab moves the cursor to the next tab stop, a carriage
+/// return moves it to column zero, an escape starts a sequence). The cursor
+/// then disagrees with ratatui's model of the screen and incremental redraws
+/// leave stale characters behind. Tabs are expanded to spaces, counting
+/// columns from the start of `text`; every other control character is shown
+/// as its one-column Unicode control picture (for example `␍` or `␛`).
+pub(crate) fn terminal_safe(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return Cow::Borrowed(text);
+    }
+    let mut output = String::with_capacity(text.len() + 8);
+    let mut column = 0usize;
+    for character in text.chars() {
+        if character == '\t' {
+            let spaces = TAB_WIDTH - column % TAB_WIDTH;
+            output.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else if character.is_control() {
+            output.push(control_picture(character));
+            column += 1;
+        } else {
+            output.push(character);
+            column += unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
+        }
+    }
+    Cow::Owned(output)
+}
+
+fn control_picture(character: char) -> char {
+    match u32::from(character) {
+        code @ 0x00..=0x1f => char::from_u32(0x2400 + code).unwrap_or('\u{fffd}'),
+        0x7f => '\u{2421}',
+        _ => '\u{fffd}',
     }
 }
 
@@ -178,6 +221,35 @@ mod tests {
                 .len()
                 > 1
         );
+    }
+
+    #[test]
+    fn tabs_expand_to_the_next_tab_stop() {
+        assert_eq!(terminal_safe("\tx"), "    x");
+        assert_eq!(terminal_safe("ab\tx"), "ab  x");
+        assert_eq!(terminal_safe("abcd\tx"), "abcd    x");
+        assert_eq!(terminal_safe("é\tx"), "é   x");
+    }
+
+    #[test]
+    fn other_control_characters_become_visible_single_cells() {
+        assert_eq!(
+            terminal_safe("a\rb\x1b[0m\x7f"),
+            "a\u{240d}b\u{241b}[0m\u{2421}"
+        );
+        assert_eq!(terminal_safe("\u{85}"), "\u{fffd}");
+    }
+
+    #[test]
+    fn plain_text_is_borrowed() {
+        assert!(matches!(terminal_safe("no controls"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn highlighted_lines_contain_no_control_characters() {
+        let spans = SyntaxHighlighter::new().line(Path::new("main.go"), "\tx := \"a\tb\"\r");
+        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(!text.chars().any(char::is_control), "{text:?}");
     }
 
     #[test]
